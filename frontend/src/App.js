@@ -137,7 +137,7 @@ function EmployeeLogin() {
           <CardDescription className="text-center">
             {t('loginSubtitle')}
           </CardDescription>
-          <p className="text-xs text-center text-gray-400 pt-1">Version 7.9 &mdash; November 2026</p>
+          <p className="text-xs text-center text-gray-400 pt-1">Version 8.0 &mdash; November 2026</p>
         </CardHeader>
         <CardContent>
           <form onSubmit={handleSubmit} className="space-y-4">
