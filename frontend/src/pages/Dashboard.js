@@ -41,7 +41,11 @@ export default function Dashboard() {
   const [showFaceIdOffer, setShowFaceIdOffer] = useState(() => passkeysSupported() && !hasRegisteredPasskey() && !passkeyPromptDismissed());
   const [faceIdSettingUp, setFaceIdSettingUp] = useState(false);
   const [showQRScanner, setShowQRScanner] = useState(false);
-  const [scanForPart, setScanForPart] = useState(false); // v8.3: scanner opened from "Take a part"
+  const [scanForPart, setScanForPart] = useState(false);
+  // v8.4: stores trial: only Matthew (and only as an admin) sees the Take a Part buttons
+  const myName = (employee?.name || '').toLowerCase().replace(/[^a-z]/g, '');
+  const canTakeParts = myName.startsWith('matthew') && myName.endsWith('abrey')
+    && (employee?.admin_control || '').toLowerCase() === 'yes'; // v8.3: scanner opened from "Take a part"
   const [lastUpdated, setLastUpdated] = useState(new Date());
   const [isLoading, setIsLoading] = useState(true);
   const [jobs, setJobs] = useState([]);
@@ -1146,7 +1150,7 @@ export default function Dashboard() {
           <p className="text-[10px] sm:text-xs tracking-[3px] uppercase text-green-700 font-extrabold mb-1">{t('dashboardSubtitle')}</p>
           <h1 className="text-xl sm:text-3xl font-bold text-gray-900">{t('dashboardTitle')}</h1>
           <div className="flex items-center space-x-2 mt-1">
-            <p className="text-xs text-gray-400">Version 8.3</p>
+            <p className="text-xs text-gray-400">Version 8.4</p>
             <span className="text-gray-300">•</span>
             <p className="text-xs text-gray-400">
               <RefreshCw className="h-3 w-3 inline mr-1" />
@@ -1206,7 +1210,10 @@ export default function Dashboard() {
           </Button>
         </div>
 
-        {/* v8.3: take a part out of stores: scan the shelf label, or find it without one */}
+        {/* v8.3: take a part out of stores: scan the shelf label, or find it without one.
+            v8.4: trial: shown to Matthew only for now. To give it to everyone, delete the
+            canTakeParts && condition below. */}
+        {canTakeParts && (
         <div className="mt-3 flex flex-col sm:flex-row gap-2">
           <Button
             onClick={() => { setScanForPart(true); setShowQRScanner(true); }}
@@ -1226,6 +1233,7 @@ export default function Dashboard() {
             No label? Find the part
           </Button>
         </div>
+        )}
 
         <div className="flex flex-col sm:flex-row gap-3 mt-3 w-full">
           <Button
