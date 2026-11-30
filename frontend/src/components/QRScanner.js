@@ -1,13 +1,17 @@
-import { useState } from 'react';
+import { useState, useRef } from 'react';
 import { Scanner } from '@yudiel/react-qr-scanner';
 import { QrCode, X } from 'lucide-react';
 
 // QR Code Scanner Component - Ultra-simple version using @yudiel/react-qr-scanner
 export default function QRScanner({ onScan, onClose }) {
   const [error, setError] = useState(null);
+  const done = useRef(false);
 
+  // v8.2: the camera keeps reporting the same code until the scanner closes; act once
   const handleScan = (result) => {
+    if (done.current) return;
     if (result && result[0]?.rawValue) {
+      done.current = true;
       onScan(result[0].rawValue);
     }
   };
@@ -66,7 +70,7 @@ export default function QRScanner({ onScan, onClose }) {
             }}
             components={{
               audio: false,
-              torch: false,  // No flash toggle
+              torch: true,   // v8.2: torch button where the phone supports it (dark sheds)
               zoom: false,   // No zoom controls
               finder: true   // Show scan area box
             }}

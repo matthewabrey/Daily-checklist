@@ -35,6 +35,9 @@ export default function WorkshopToday({ me, isAdmin }) {
   const [showOlder, setShowOlder] = useState(false);
   const [confirmClear, setConfirmClear] = useState(false);
   const [clearing, setClearing] = useState(false);
+  const [type, setType] = useState('');
+  const [q, setQ] = useState('');
+  const [bulkOpen, setBulkOpen] = useState(false);
 
   const load = useCallback(async () => {
     try {
@@ -70,8 +73,13 @@ export default function WorkshopToday({ me, isAdmin }) {
   if (error) return <p className="text-red-700 text-sm">{error}</p>;
   if (!data) return <p className="text-gray-500 text-sm">Loading faults…</p>;
 
-  const g = data.groups;
-  const c = data.counts;
+  const ql = q.trim().toLowerCase();
+  const keep = (f) => (!type || f.machine_type === type)
+    && (!ql || `${f.machine} ${f.item} ${f.notes}`.toLowerCase().includes(ql));
+  const filtering = !!type || !!ql;
+  const g = Object.fromEntries(Object.entries(data.groups).map(([k, v]) => [k, v.filter(keep)]));
+  const c = filtering ? Object.fromEntries(Object.entries(g).map(([k, v]) => [k, v.length])) : data.counts;
+  const plannable = ['new', 'date', 'service', 'older'].flatMap(k => g[k]);
   const urgentNew = g.new.filter(f => f.urgency === 'urgent').length;
   const overdue = g.date.filter(f => f.due_date && f.due_date < todayStr()).length;
   const backlog = g.new.filter(f => (f.reported_at || '').slice(0, 10) < todayStr()).length;
@@ -103,6 +111,37 @@ export default function WorkshopToday({ me, isAdmin }) {
             </div>
           )}
         </div>
+      )}
+
+      <div className="bg-white rounded-xl shadow-sm p-3 flex flex-col md:flex-row gap-2 md:items-end">
+        <div className="flex-1">
+          <label className="text-xs font-bold text-gray-800 block mb-1" htmlFor="wt-type">Machine type</label>
+          <select id="wt-type" value={type} onChange={(e) => { setType(e.target.value); setBulkOpen(false); }}
+            className="w-full border border-gray-300 rounded-lg px-2 min-h-[44px] text-sm bg-white">
+            <option value="">All machines</option>
+            {(data.types || []).map(t => <option key={t} value={t}>{t}</option>)}
+          </select>
+        </div>
+        <div className="flex-1">
+          <label className="text-xs font-bold text-gray-800 block mb-1" htmlFor="wt-q">Search</label>
+          <input id="wt-q" value={q} onChange={(e) => { setQ(e.target.value); setBulkOpen(false); }} placeholder="Machine name or fault"
+            className="w-full border border-gray-300 rounded-lg px-2 min-h-[44px] text-sm" />
+        </div>
+        {filtering && (
+          <div className="flex gap-2">
+            <button type="button" onClick={() => setBulkOpen(o => !o)} disabled={plannable.length === 0}
+              className="min-h-[44px] px-4 rounded-lg bg-[#1F1F1D] text-white text-sm font-semibold disabled:opacity-40">
+              Plan all {plannable.length} shown
+            </button>
+            <button type="button" onClick={() => { setType(''); setQ(''); setBulkOpen(false); }}
+              className="min-h-[44px] px-3 rounded-lg border border-gray-300 text-sm font-semibold">Clear</button>
+          </div>
+        )}
+      </div>
+
+      {bulkOpen && (
+        <BulkPlan me={me} items={plannable} label={type || `"${q}"`} offRoad={g.off.length}
+          onDone={() => { setBulkOpen(false); load(); }} onCancel={() => setBulkOpen(false)} />
       )}
 
       <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-4">
@@ -140,11 +179,76 @@ export default function WorkshopToday({ me, isAdmin }) {
                   <span className="text-xs text-gray-500">{f.reported_by} · {day(f.reported_at)}</span>
                 </li>
               ))}
-              {c.older > g.older.length && <li className="py-2 text-xs text-gray-500">Showing the newest {g.older.length}. The rest are in Repairs Due.</li>}
             </ul>
           )}
         </section>
       )}
+    </div>
+  );
+}
+
+function BulkPlan({ me, items, label, offRoad, onDone, onCancel }) {
+  const [plan, setPlan] = useState('date');
+  const [due, setDue] = useState('');
+  const [note, setNote] = useState('');
+  const [err, setErr] = useState('');
+  const [busy, setBusy] = useState(false);
+
+  const apply = async () => {
+    if (plan === 'date' && !due) { setErr('Pick the date they will be fixed by.'); return; }
+    setBusy(true);
+    try {
+      const r = await fetch(`${API_BASE_URL}/api/faults/plan-bulk`, {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ employee_number: me, repair_ids: items.map(f => f.id), plan, note, due_date: plan === 'date' ? due : null }),
+      });
+      const d = await r.json().catch(() => ({}));
+      if (!r.ok) throw new Error(d.detail || 'Could not save the plan');
+      toast.success(`${d.updated} faults planned${d.skipped_off_road ? ` (${d.skipped_off_road} off-road left as they are)` : ''}`);
+      onDone();
+    } catch (e) {
+      setErr(e.message);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <div className="bg-white rounded-xl border-2 border-[#1F1F1D] p-4 space-y-3">
+      <div>
+        <p className="font-semibold text-gray-900">Plan all {items.length} {label} faults</p>
+        <p className="text-xs text-gray-600">
+          Marks them all seen with the same plan. They move to the matching column.
+          {offRoad > 0 && ` The ${offRoad} off the road ${offRoad === 1 ? 'is' : 'are'} left as ${offRoad === 1 ? 'it is' : 'they are'}: ${offRoad === 1 ? 'it needs' : 'they need'} fixing with a photo first.`}
+        </p>
+      </div>
+      <div className="flex flex-wrap gap-1.5">
+        {Object.entries(PLAN_LABEL).filter(([id]) => id !== 'off').map(([id, l]) => (
+          <button key={id} type="button" onClick={() => { setPlan(id); setErr(''); }}
+            className={`min-h-[44px] px-4 rounded-lg border text-sm font-semibold ${plan === id ? 'bg-[#1F1F1D] text-white border-[#1F1F1D]' : 'bg-white text-gray-800 border-gray-300'}`}>
+            {l}
+          </button>
+        ))}
+      </div>
+      {plan === 'date' && (
+        <div>
+          <label className="text-xs font-bold text-gray-800 block mb-1" htmlFor="bulk-due">Fix by</label>
+          <input id="bulk-due" type="date" value={due} onChange={(e) => { setDue(e.target.value); setErr(''); }}
+            className="border border-gray-300 rounded-lg px-2 min-h-[44px] text-sm" />
+        </div>
+      )}
+      <div>
+        <label className="text-xs font-bold text-gray-800 block mb-1" htmlFor="bulk-note">Note (optional)</label>
+        <input id="bulk-note" value={note} onChange={(e) => setNote(e.target.value)} placeholder="e.g. Winter irrigator service, ready for the season"
+          className="w-full border border-gray-300 rounded-lg px-2 min-h-[44px] text-sm" />
+      </div>
+      {err && <p className="text-sm text-red-700">{err}</p>}
+      <div className="flex gap-2">
+        <button type="button" disabled={busy} onClick={apply} className="min-h-[44px] px-4 rounded-lg bg-[#5D8F1C] text-white text-sm font-semibold">
+          {busy ? 'Saving…' : `Apply to ${items.length}`}
+        </button>
+        <button type="button" onClick={onCancel} className="min-h-[44px] px-4 rounded-lg border border-gray-300 text-sm font-semibold">Cancel</button>
+      </div>
     </div>
   );
 }

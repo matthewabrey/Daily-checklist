@@ -1,4 +1,4 @@
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useRef } from 'react';
 import { useNavigate, useLocation } from 'react-router-dom';
 import { Button } from '../components/ui/button';
 import { Card, CardContent } from '../components/ui/card';
@@ -11,6 +11,7 @@ import { toast } from 'sonner';
 import { useTranslation } from '../LanguageContext';
 import { CheckCircle2, ClipboardList, ClipboardCheck, Settings, ArrowLeft, User, Wrench, Database, Upload, Camera, X, QrCode, ScanLine, TrendingUp } from 'lucide-react';
 import QRScanner from '../components/QRScanner';
+import { resolveScan, RETIRED_MSG } from '../lib/qr';
 import { PreServiceCheckForm } from '../components/PreServiceCheckForm';
 import { ServiceHistoryPanel } from '../components/ServiceHistoryPanel';
 import { useAuth } from '../context/AuthContext';
@@ -177,14 +178,23 @@ export default function NewChecklist() {
     }
   }, [isAuthenticated, navigate]);
 
+  // v8.2: a scanned machine is applied AFTER the "make changed" reset below has run;
+  // before, that reset wiped the scanned name straight away.
+  const pendingScan = useRef(null);
+  const applyScannedMachine = (make, name, checkType) => {
+    if (make === selectedMake) {
+      setSelectedName(name);
+      setMachineCheckType(checkType || '');
+    } else {
+      pendingScan.current = { name, checkType: checkType || '' };
+      setSelectedMake(make);
+    }
+  };
+
   // Handle pre-selected machine from QR scan on dashboard
   useEffect(() => {
     if (location.state?.scannedMake && location.state?.scannedName) {
-      setSelectedMake(location.state.scannedMake);
-      setSelectedName(location.state.scannedName);
-      if (location.state.scannedCheckType) {
-        setMachineCheckType(location.state.scannedCheckType);
-      }
+      applyScannedMachine(location.state.scannedMake, location.state.scannedName, location.state.scannedCheckType);
       if (location.state.startAtStep) {
         setStep(location.state.startAtStep);
       }
@@ -198,64 +208,21 @@ export default function NewChecklist() {
   const handleQRScan = async (scannedData) => {
     setShowQRScanner(false);
     try {
-      // Parse the QR code data - format: "MACHINE:{make}:{name}" or just asset ID
-      let make, name, checkType;
-      
-      if (scannedData.startsWith('MACHINE:')) {
-        const parts = scannedData.split(':');
-        make = parts[1];
-        name = parts[2];
-      } else if (scannedData.startsWith('http')) {
-        // URL format: .../check?make=XXX&name=YYY
-        const url = new URL(scannedData);
-        make = url.searchParams.get('make');
-        name = url.searchParams.get('name');
-      } else {
-        // Try to look up by asset ID
-        const response = await fetch(`${API_BASE_URL}/api/assets/${scannedData}`);
-        if (response.ok) {
-          const asset = await response.json();
-          make = asset.make;
-          name = asset.name;
-          checkType = asset.check_type;
-        }
+      const r = await resolveScan(scannedData);
+      if (r.kind === 'part') {
+        navigate(`/take-part?part=${encodeURIComponent(r.part_id)}`);
+        return;
       }
-      
-      if (make && name) {
-        // First set the make
-        setSelectedMake(make);
-        
-        // Fetch the names for this make, then set the name
-        try {
-          const namesResponse = await fetch(`${API_BASE_URL}/api/assets/names/${encodeURIComponent(make)}`);
-          const namesData = await namesResponse.json();
-          setNames(namesData);
-          
-          // Now set the name (names list is now loaded)
-          setSelectedName(name);
-          
-          // Fetch check type if not already available
-          if (!checkType) {
-            const checkTypeResponse = await fetch(`${API_BASE_URL}/api/assets/checktype/${encodeURIComponent(make)}/${encodeURIComponent(name)}`);
-            const checkTypeData = await checkTypeResponse.json();
-            checkType = checkTypeData.check_type;
-          }
-          setMachineCheckType(checkType);
-          
-          toast.success(`Machine selected: ${make} - ${name}`);
-          
-          // Stay on step 1 to show check type buttons (Daily Check / Workshop Service)
-          // User will click one of those buttons to proceed to step 3
-        } catch (fetchError) {
-          console.error('Error fetching machine data:', fetchError);
-          toast.error('Failed to load machine details');
-        }
-      } else {
-        toast.error('Could not find machine from QR code');
+      if (r.retired) {
+        toast.error(RETIRED_MSG, { duration: 8000 });
+        return;
       }
+      applyScannedMachine(r.make, r.name, r.check_type);
+      toast.success(`Machine selected: ${r.make} - ${r.name}`);
+      // Stay on step 1 to show check type buttons (Daily Check / Workshop Service)
     } catch (error) {
       console.error('Error processing QR code:', error);
-      toast.error('Invalid QR code format');
+      toast.error(error.message || 'Invalid QR code');
     }
   };
 
@@ -268,8 +235,15 @@ export default function NewChecklist() {
       setNames([]); // clear stale list until the new make's names arrive
       fetchNames(selectedMake);
       setServiceTemplate(null);
-      setSelectedName(''); // Reset name when make changes
-      setMachineCheckType(''); // Reset check type
+      if (pendingScan.current) {
+        // v8.2: machine came from a QR scan: keep it
+        setSelectedName(pendingScan.current.name);
+        setMachineCheckType(pendingScan.current.checkType);
+        pendingScan.current = null;
+      } else {
+        setSelectedName(''); // Reset name when make changes
+        setMachineCheckType(''); // Reset check type
+      }
     }
   }, [selectedMake]);
 

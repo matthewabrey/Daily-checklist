@@ -80,9 +80,10 @@ def _off(item_flag, status: dict) -> bool:
     return bool(item_flag)
 
 
-def _row(c: dict, rid: str, item: str, notes: str, urgency: str, item_off, st: dict) -> dict:
+def _row(c: dict, rid: str, item: str, notes: str, urgency: str, item_off, st: dict, mtype: str = "") -> dict:
     return {
         "id": rid,
+        "machine_type": mtype,
         "machine": f"{c.get('machine_make', '')} {c.get('machine_model', '')}".strip(),
         "machine_make": c.get("machine_make"),
         "machine_model": c.get("machine_model"),
@@ -103,23 +104,41 @@ def _row(c: dict, rid: str, item: str, notes: str, urgency: str, item_off, st: d
     }
 
 
+async def _type_finder():
+    """Machine type (AssetList check type, e.g. "Irrigator") for a check's make + name."""
+    by_make = {}
+    for a in await ws_api.active_assets():
+        by_make.setdefault((a.get("make") or "").strip().lower(), []).append(a)
+    cache = {}
+
+    def find(make, model):
+        k = (make or "", model or "")
+        if k not in cache:
+            a = ws_api.match_asset(make, model, by_make)
+            cache[k] = ws_api.group_key(a) if a else (make or "Other").strip()
+        return cache[k]
+    return find
+
+
 async def faults_from(query: dict, limit=3000) -> list:
     docs = await _db.checklists.find(query, NO_PHOTOS).sort("completed_at", -1).to_list(length=limit)
     statuses = {s["repair_id"]: s for s in await _db.repair_status.find({}, {"_id": 0}).to_list(length=50000)}
+    type_of = await _type_finder()
     out = []
     for c in docs:
+        mtype = type_of(c.get("machine_make"), c.get("machine_model"))
         if c.get("check_type") == "GENERAL REPAIR":
             rid = f"{c['id']}-general"
             notes = c.get("workshop_notes") or ""
             out.append(_row(c, rid, "General Equipment Issue", general_text(notes), general_urgency(notes),
-                            False, statuses.get(rid, {})))
+                            False, statuses.get(rid, {}), mtype))
             continue
         for i, it in enumerate(c.get("checklist_items") or []):
             if it.get("status") != "unsatisfactory":
                 continue
             rid = f"{c['id']}-{i}"
             out.append(_row(c, rid, it.get("item"), it.get("notes"), it.get("urgency") or "middle",
-                            it.get("off_road"), statuses.get(rid, {})))
+                            it.get("off_road"), statuses.get(rid, {}), mtype))
     return out
 
 
@@ -288,8 +307,49 @@ async def board():
     groups["date"] = sorted(groups["date"], key=lambda r: r.get("due_date") or "9999")
     return {
         "counts": {k: len(v) for k, v in groups.items()},
-        "groups": {k: (v if k != "older" else v[:100]) for k, v in groups.items()},
+        "groups": groups,
+        "types": sorted({r["machine_type"] for r in rows if r["machine_type"]}),
     }
+
+
+class PlanBulkIn(BaseModel):
+    employee_number: str
+    repair_ids: list
+    plan: str
+    note: Optional[str] = ""
+    due_date: Optional[str] = None
+
+
+@router.post("/plan-bulk")
+async def plan_bulk(body: PlanBulkIn):
+    """Set the same plan on many faults at once (e.g. every irrigator: fix by 15 Mar).
+    Marks them seen too. Off-road faults are left alone: they need fixing first."""
+    me = await ws_api.who(body.employee_number)
+    if body.plan not in PLANS:
+        raise HTTPException(400, "Pick when they will be fixed.")
+    if body.plan == "date" and not body.due_date:
+        raise HTTPException(400, "Pick the date they will be fixed by.")
+    ids = [str(i) for i in body.repair_ids if i][:2000]
+    skipped = 0
+    stamp = now_iso()
+    note = (body.note or "").strip()
+    text = f"Planned: {PLANS[body.plan]}" + (f" (by {body.due_date})" if body.plan == "date" else "") + (f". {note}" if note else "")
+    done = 0
+    for rid in ids:
+        if await repair_off_road(rid):
+            skipped += 1
+            continue
+        await _db.repair_status.update_one(
+            {"repair_id": rid},
+            {"$set": {"repair_id": rid, "acknowledged": True, "seen_by": me["name"], "seen_at": stamp,
+                      "plan": body.plan, "plan_note": note or None,
+                      "due_date": body.due_date if body.plan == "date" else None},
+             "$push": {"progress_notes": {"text": text, "author": me["name"], "date": stamp}},
+             "$setOnInsert": {"completed": False, "acknowledged_at": stamp}},
+            upsert=True)
+        done += 1
+    await _changed()
+    return {"ok": True, "updated": done, "skipped_off_road": skipped}
 
 
 class BacklogIn(BaseModel):
