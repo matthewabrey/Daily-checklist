@@ -8,6 +8,7 @@ import { Button } from '../components/ui/button';
 import { Input } from '../components/ui/input';
 import { Textarea } from '../components/ui/textarea';
 import QRScanner from '../components/QRScanner';
+import WorkshopToday from '../components/WorkshopToday';
 import { useAuth } from '../context/AuthContext';
 import { API_BASE_URL } from '../lib/api';
 
@@ -60,7 +61,8 @@ const machineLabel = (name) => {
 export default function Workshop() {
   const { employee } = useAuth();
   const me = employee?.employee_number;
-  const [view, setView] = useState('review');
+  const [view, setView] = useState('today');
+  const isAdmin = employee?.admin_control?.toLowerCase() === 'yes';
   const [filters, setFilters] = useState({ make: '', type: '', q: '', status: 'all' });
   const [openAsset, setOpenAsset] = useState(null);
   const [scanning, setScanning] = useState(false);
@@ -81,15 +83,15 @@ export default function Workshop() {
         <div className="flex items-start justify-between gap-3">
           <div>
             <div className="text-[11px] font-extrabold uppercase tracking-[3px] text-[#A5CE8C]">Workshop</div>
-            <h1 className="font-serif text-2xl font-bold">Servicing</h1>
-            <p className="text-sm text-gray-300">Pre-service checks → review → parts → signed service sheet</p>
+            <h1 className="font-serif text-2xl font-bold">Workshop</h1>
+            <p className="text-sm text-gray-300">Faults, off-road machines, servicing and parts</p>
           </div>
           <Button onClick={() => setScanning(true)} className="bg-[#7DB82B] hover:bg-[#5D8F1C] text-white shrink-0" data-testid="workshop-scan">
             <ScanLine className="h-4 w-4" /> Scan machine
           </Button>
         </div>
         <nav className="flex gap-1 overflow-x-auto mt-3">
-          {[['review', 'Review', ClipboardCheck], ['jobs', 'My jobs', Wrench], ['parts', 'Parts to order', Package]].map(([v, label, Icon]) => (
+          {[['today', 'Today', AlertTriangle], ['review', 'Service review', ClipboardCheck], ['jobs', 'My jobs', Wrench], ['parts', 'Parts to order', Package]].map(([v, label, Icon]) => (
             <button key={v} onClick={() => setView(v)}
               className={`flex items-center gap-1.5 px-3 py-2.5 text-sm font-semibold border-b-[3px] whitespace-nowrap ${view === v ? 'text-white border-[#7DB82B]' : 'text-gray-400 border-transparent'}`}
               data-testid={`workshop-tab-${v}`}>
@@ -100,6 +102,7 @@ export default function Workshop() {
       </div>
 
       <div className="py-4 px-2 sm:px-0">
+        {view === 'today' && <WorkshopToday me={me} isAdmin={isAdmin} />}
         {view === 'review' && <Board me={me} onOpen={setOpenAsset} refreshKey={refreshKey} refresh={refresh} filters={filters} setFilters={setFilters} />}
         {view === 'jobs' && <MyJobs me={me} onOpen={setOpenAsset} refreshKey={refreshKey} />}
         {view === 'parts' && <Parts me={me} onOpen={setOpenAsset} refreshKey={refreshKey} />}

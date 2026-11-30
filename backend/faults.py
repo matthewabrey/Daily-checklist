@@ -260,3 +260,68 @@ async def off_road(make: Optional[str] = None, model: Optional[str] = None):
         q = {"$and": [q, {"machine_make": make, "machine_model": model}]}
     rows = [r for r in await faults_from(q) if r["off_road"]]
     return {"items": _sort(rows)}
+
+
+# ---------------------------------------------------------------- Workshop "Today" board (v8.0)
+BOARD_DAYS = 365
+
+
+@router.get("/board")
+async def board():
+    """Every open fault, grouped the way the Workshop Today board shows them."""
+    since = (datetime.now(timezone.utc) - timedelta(days=BOARD_DAYS)).isoformat()
+    rows = [r for r in await faults_from(_fault_query(since), limit=5000) if not r["completed"]]
+    groups = {"new": [], "off": [], "date": [], "service": [], "older": []}
+    for r in rows:
+        if r["off_road"]:
+            groups["off"].append(r)
+        elif not r["acknowledged"]:
+            groups["new"].append(r)
+        elif r["plan"] in ("date", "service"):
+            groups[r["plan"]].append(r)
+        elif r["plan"] == "off":
+            groups["off"].append(r)   # planned as "before it goes out" though not flagged off-road
+        else:
+            groups["older"].append(r)  # acknowledged before v7.9, or cleared as backlog: no plan
+    for k in ("new", "off", "service", "older"):
+        groups[k] = _sort(groups[k])
+    groups["date"] = sorted(groups["date"], key=lambda r: r.get("due_date") or "9999")
+    return {
+        "counts": {k: len(v) for k, v in groups.items()},
+        "groups": {k: (v if k != "older" else v[:100]) for k, v in groups.items()},
+    }
+
+
+class BacklogIn(BaseModel):
+    employee_number: str
+
+
+@router.post("/clear-backlog")
+async def clear_backlog(body: BacklogIn):
+    """One-off (admin): mark every unseen fault reported before today as seen, so the
+    banner starts fresh. They stay open in Repairs Due to be completed."""
+    s = await _db.staff.find_one({"employee_number": str(body.employee_number or "").strip()}, {"_id": 0})
+    if not s or (s.get("admin_control") or "").lower() != "yes":
+        raise HTTPException(403, "Admin access is needed to clear the backlog.")
+    name = ws_api.pretty(s.get("name"))
+    try:
+        from zoneinfo import ZoneInfo
+        uk_midnight = datetime.now(ZoneInfo("Europe/London")).replace(hour=0, minute=0, second=0, microsecond=0)
+        cutoff = uk_midnight.astimezone(timezone.utc).isoformat()
+    except Exception:
+        cutoff = datetime.now(timezone.utc).replace(hour=0, minute=0, second=0, microsecond=0).isoformat()
+    rows = [r for r in await faults_from(_fault_query(), limit=20000)
+            if not r["acknowledged"] and not r["completed"] and (r["reported_at"] or "") < cutoff]
+    stamp = now_iso()
+    label = datetime.now(timezone.utc).strftime("%d %b %Y")
+    for r in rows:
+        await _db.repair_status.update_one(
+            {"repair_id": r["id"]},
+            {"$set": {"repair_id": r["id"], "acknowledged": True, "acknowledged_at": stamp,
+                      "seen_by": name, "seen_at": stamp, "backlog_cleared": True},
+             "$push": {"progress_notes": {"text": f"Backlog cleared on {label} (reported before the new fault system)",
+                                          "author": name, "date": stamp}},
+             "$setOnInsert": {"completed": False}},
+            upsert=True)
+    await _changed()
+    return {"ok": True, "cleared": len(rows)}
