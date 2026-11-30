@@ -41,6 +41,7 @@ export default function Dashboard() {
   const [showFaceIdOffer, setShowFaceIdOffer] = useState(() => passkeysSupported() && !hasRegisteredPasskey() && !passkeyPromptDismissed());
   const [faceIdSettingUp, setFaceIdSettingUp] = useState(false);
   const [showQRScanner, setShowQRScanner] = useState(false);
+  const [scanForPart, setScanForPart] = useState(false); // v8.3: scanner opened from "Take a part"
   const [lastUpdated, setLastUpdated] = useState(new Date());
   const [isLoading, setIsLoading] = useState(true);
   const [jobs, setJobs] = useState([]);
@@ -155,10 +156,15 @@ export default function Dashboard() {
   // Handle QR scan from dashboard - navigate directly to check type selection
   const handleDashboardQRScan = async (scannedData) => {
     setShowQRScanner(false);
+    setTimeout(() => setScanForPart(false), 0);
     try {
       const r = await resolveScan(scannedData);
       if (r.kind === 'part') {
         navigate(`/take-part?part=${encodeURIComponent(r.part_id)}`);
+        return;
+      }
+      if (scanForPart) {
+        toast.error("That's a machine label. Scan the label on the part's shelf or box, or press \"No label? Find the part\".", { duration: 6000 });
         return;
       }
       if (r.retired) {
@@ -543,7 +549,7 @@ export default function Dashboard() {
       {showQRScanner && (
         <QRScanner 
           onScan={handleDashboardQRScan} 
-          onClose={() => setShowQRScanner(false)} 
+          onClose={() => { setShowQRScanner(false); setScanForPart(false); }} 
         />
       )}
 
@@ -1140,7 +1146,7 @@ export default function Dashboard() {
           <p className="text-[10px] sm:text-xs tracking-[3px] uppercase text-green-700 font-extrabold mb-1">{t('dashboardSubtitle')}</p>
           <h1 className="text-xl sm:text-3xl font-bold text-gray-900">{t('dashboardTitle')}</h1>
           <div className="flex items-center space-x-2 mt-1">
-            <p className="text-xs text-gray-400">Version 8.2</p>
+            <p className="text-xs text-gray-400">Version 8.3</p>
             <span className="text-gray-300">•</span>
             <p className="text-xs text-gray-400">
               <RefreshCw className="h-3 w-3 inline mr-1" />
@@ -1197,6 +1203,27 @@ export default function Dashboard() {
           >
             <QrCode className="mr-3 h-6 w-6" />
             Scan Machine QR Code
+          </Button>
+        </div>
+
+        {/* v8.3: take a part out of stores: scan the shelf label, or find it without one */}
+        <div className="mt-3 flex flex-col sm:flex-row gap-2">
+          <Button
+            onClick={() => { setScanForPart(true); setShowQRScanner(true); }}
+            className="flex-1 bg-[#5D8F1C] hover:bg-[#4E7A17] text-white py-6 text-lg font-semibold shadow-md rounded-xl"
+            data-testid="take-part-btn"
+          >
+            <Wrench className="mr-3 h-6 w-6" />
+            Take a Part from Stores
+          </Button>
+          <Button
+            variant="outline"
+            onClick={() => navigate('/take-part')}
+            className="sm:w-56 py-6 text-base font-semibold rounded-xl border-[#5D8F1C] text-[#2F4A0D]"
+            data-testid="find-part-btn"
+          >
+            <Search className="mr-2 h-5 w-5" />
+            No label? Find the part
           </Button>
         </div>
 
