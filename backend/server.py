@@ -23,6 +23,7 @@ import backup as bk
 import birthdays as bd
 import workshop as workshop_api
 import procedures as procedures_api
+import faults as faults_api
 from cached_stats import get_cached_stats, invalidate_cache
 from fieldplan_sync import download_fieldplan, FIELDPLAN_PATH, download_fieldmap, FIELDMAP_PATH
 from servicing_export import build_servicing_workbook
@@ -113,6 +114,9 @@ workshop_api.init(db)
 app.include_router(workshop_api.router)
 procedures_api.init(db)
 app.include_router(procedures_api.router)
+# Faults (v7.9): urgency, workshop login banner, Seen + plan, off-road
+faults_api.init(db, invalidate_cache)
+app.include_router(faults_api.router)
 
 # Collections
 # db.checklists - checklist records
@@ -347,6 +351,8 @@ class ChecklistItem(BaseModel):
     photos: Optional[List[dict]] = []
     compulsory: bool = False  # If True, item cannot be marked unsatisfactory when signing off
     sub_items: Optional[List[str]] = []  # Pre Service Sheet guidance bullets ("what to look at") for this section
+    urgency: Optional[str] = None  # v7.9: "urgent" | "middle" | "low" when unsatisfactory
+    off_road: Optional[bool] = None  # v7.9: reporter took the machine off the road
     
 class ChecklistTemplateItem(BaseModel):
     item: str
@@ -5519,8 +5525,13 @@ async def acknowledge_repair(repair_id: str):
     return {"success": True, "message": "Repair acknowledged"}
 
 @app.post("/api/repair-status/complete")
-async def complete_repair(repair_id: str):
-    """Mark a repair as completed"""
+async def complete_repair(repair_id: str, photo_count: int = 0, employee_number: str = None):
+    """Mark a repair as completed. An off-road machine only goes back on the road with a
+    photo of the fixed issue (v7.9)."""
+    if await faults_api.repair_off_road(repair_id):
+        if (photo_count or 0) < 1:
+            raise HTTPException(status_code=400, detail="This machine is off the road. Take a photo of the fixed issue to put it back on the road.")
+        await faults_api.mark_back_on_road(repair_id, employee_number)
     await db.repair_status.update_one(
         {"repair_id": repair_id},
         {"$set": {

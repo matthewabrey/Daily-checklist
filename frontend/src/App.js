@@ -34,6 +34,7 @@ import { ChecklistPhotos } from './components/ChecklistPhotos';
 import Dashboard from './pages/Dashboard';
 import NewChecklist from './pages/NewChecklist';
 import RepairsNeeded from './pages/RepairsNeeded';
+import WorkshopFaultBanner from './components/WorkshopFaultBanner';
 import Workshop from './pages/Workshop';
 import Procedures from './pages/Procedures';
 import './App.css';
@@ -136,7 +137,7 @@ function EmployeeLogin() {
           <CardDescription className="text-center">
             {t('loginSubtitle')}
           </CardDescription>
-          <p className="text-xs text-center text-gray-400 pt-1">Version 7.8 &mdash; November 2026</p>
+          <p className="text-xs text-center text-gray-400 pt-1">Version 7.9 &mdash; November 2026</p>
         </CardHeader>
         <CardContent>
           <form onSubmit={handleSubmit} className="space-y-4">
@@ -7805,6 +7806,9 @@ function AppContent() {
             </div>
           </div>
         </header>
+
+        {/* v7.9: new faults banner for everyone with Workshop access */}
+        {isAuthenticated && hasWorkshopAccess && <WorkshopFaultBanner employee={employee} />}
 
         {/* Main Content */}
         <main className="max-w-7xl mx-auto px-2 sm:px-4 lg:px-8 py-4 sm:py-8">

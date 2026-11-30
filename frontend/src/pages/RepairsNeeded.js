@@ -11,6 +11,23 @@ import { API_BASE_URL } from '../lib/api';
 import { compressImage } from '../lib/images';
 
 // Repairs Needed Component
+// v7.9: urgency, off-road and "seen" on repairs
+const URGENCY_RANK = { urgent: 0, middle: 1, low: 2 };
+const URGENCY_LABEL = { urgent: 'Urgent', middle: 'Middle', low: 'Not urgent' };
+const URGENCY_PILL = {
+  urgent: 'bg-red-100 text-red-800 border-red-300',
+  middle: 'bg-amber-100 text-amber-900 border-amber-300',
+  low: 'bg-gray-100 text-gray-700 border-gray-300',
+};
+const PLAN_LABEL = { off: 'Fix before it goes out', date: 'Fix by a date', service: 'At next service' };
+const generalUrgency = (notes) => {
+  const t = (notes || '').toLowerCase();
+  if (t.includes('stopped machine')) return 'urgent';
+  if (t.includes('asap')) return 'middle';
+  if (t.includes('not urgent')) return 'low';
+  return 'middle';
+};
+
 export default function RepairsNeeded() {
   const [repairs, setRepairs] = useState([]);
   const [loading, setLoading] = useState(true);
@@ -26,6 +43,12 @@ export default function RepairsNeeded() {
   const [progressNoteText, setProgressNoteText] = useState('');
   const [hasMore, setHasMore] = useState(true);
   const [allChecklists, setAllChecklists] = useState([]);
+  // v7.9: Mark seen (what I'm going to do + when it gets fixed)
+  const [seenFor, setSeenFor] = useState(null);
+  const [seenNote, setSeenNote] = useState('');
+  const [seenPlan, setSeenPlan] = useState('');
+  const [seenDue, setSeenDue] = useState('');
+  const [seenError, setSeenError] = useState('');
   const navigate = useNavigate();
   const { employee } = useAuth();
   
@@ -37,6 +60,7 @@ export default function RepairsNeeded() {
 
   // Check if employee has workshop control access
   const hasWorkshopAccess = employee?.workshop_control?.toLowerCase() === 'yes';
+  const canMarkSeen = hasWorkshopAccess || employee?.admin_control?.toLowerCase() === 'yes';
 
   useEffect(() => {
     // Check workshop control permission
@@ -107,6 +131,12 @@ export default function RepairsNeeded() {
                 repaired: status.completed || false,
                 acknowledged: status.acknowledged || false,
                 progress_notes: status.progress_notes || [],
+                urgency: item.urgency || 'middle',
+                offRoad: !status.completed && ('off_road' in status ? !!status.off_road : !!item.off_road),
+                seenBy: status.seen_by || null,
+                plan: status.plan || null,
+                planNote: status.plan_note || '',
+                dueDate: status.due_date || null,
                 repairNotes: '',
                 repairPhotos: [],
                 type: 'unsatisfactory_item'
@@ -142,6 +172,12 @@ export default function RepairsNeeded() {
             repaired: status.completed || false,
             acknowledged: status.acknowledged || false,
             progress_notes: status.progress_notes || [],
+            urgency: generalUrgency(checklist.workshop_notes),
+            offRoad: !status.completed && !!status.off_road,
+            seenBy: status.seen_by || null,
+            plan: status.plan || null,
+            planNote: status.plan_note || '',
+            dueDate: status.due_date || null,
             repairNotes: '',
             repairPhotos: [],
             type: 'general_repair'
@@ -154,6 +190,8 @@ export default function RepairsNeeded() {
       if (viewType === 'new') {
         // Show only non-acknowledged repairs
         filteredRepairs = repairItems.filter(repair => !repair.acknowledged);
+        // v7.9: urgent first, then middle, then not urgent (newest first within each)
+        filteredRepairs.sort((a, b) => (URGENCY_RANK[a.urgency] ?? 1) - (URGENCY_RANK[b.urgency] ?? 1));
       } else if (viewType === 'acknowledged') {
         // Show only acknowledged but not completed repairs
         filteredRepairs = repairItems.filter(repair => repair.acknowledged && !repair.repaired);
@@ -300,57 +338,51 @@ export default function RepairsNeeded() {
     };
   };
 
-  const handleAcknowledge = async (repair) => {
+  const openSeen = (repair) => {
+    setSeenFor(repair.id);
+    setSeenNote('');
+    setSeenPlan(repair.offRoad ? 'off' : '');
+    setSeenDue('');
+    setSeenError('');
+  };
+
+  const submitSeen = async (repair) => {
+    if (!seenNote.trim()) { setSeenError("Say what you're going to do."); return; }
+    if (!seenPlan) { setSeenError('Pick when it will be fixed.'); return; }
+    if (seenPlan === 'date' && !seenDue) { setSeenError('Pick the date it will be fixed by.'); return; }
     try {
-      // Store in database ONLY (no more localStorage!)
-      const response = await fetch(`${API_BASE_URL}/api/repair-status/acknowledge?repair_id=${repair.id}`, {
-        method: 'POST'
+      const res = await fetch(`${API_BASE_URL}/api/faults/seen`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ repair_id: repair.id, employee_number: employee?.employee_number, plan: seenPlan, note: seenNote.trim(), due_date: seenPlan === 'date' ? seenDue : null })
       });
-      
-      if (!response.ok) throw new Error('Failed to acknowledge');
-      
-      // Update the repairs list
-      setRepairs(prev => prev.map(r => 
-        r.id === repair.id 
-          ? { ...r, acknowledged: true }
-          : r
-      ));
-      
-      // If on "new" view, filter out acknowledged repairs
-      if (viewType === 'new') {
-        setRepairs(prev => prev.filter(r => !r.acknowledged));
+      if (!res.ok) {
+        const d = await res.json().catch(() => ({}));
+        throw new Error(d.detail || 'Could not mark it seen');
       }
-      
-      toast.success('Repair acknowledged and moved to Repairs Due');
-    } catch (error) {
-      console.error('Error acknowledging repair:', error);
-      toast.error('Failed to acknowledge repair');
+      setRepairs(prev => prev.filter(r => r.id !== repair.id));
+      setSeenFor(null);
+      toast.success('Marked seen and moved to Repairs Due');
+    } catch (e) {
+      setSeenError(e.message);
     }
   };
-  
-  const handleAcknowledgeAll = async () => {
+
+  const takeOffRoad = async (repair) => {
     try {
-      const newAcknowledgements = repairs.filter(r => !r.acknowledged);
-      
-      // Acknowledge all in database ONLY
-      await Promise.all(newAcknowledgements.map(r => 
-        fetch(`${API_BASE_URL}/api/repair-status/acknowledge?repair_id=${r.id}`, { method: 'POST' })
-      ));
-      
-      // Remove all from view if in "new" mode
-      if (viewType === 'new') {
-        setRepairs([]);
-      } else {
-        setRepairs(prev => prev.map(r => ({ ...r, acknowledged: true })));
-      }
-      
-      toast.success(`${newAcknowledgements.length} repairs acknowledged and moved to Repairs Due`);
-    } catch (error) {
-      console.error('Error acknowledging repairs:', error);
-      toast.error('Failed to acknowledge all repairs');
+      const res = await fetch(`${API_BASE_URL}/api/faults/off-road`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ repair_id: repair.id, employee_number: employee?.employee_number })
+      });
+      if (!res.ok) throw new Error();
+      setRepairs(prev => prev.map(r => (r.id === repair.id ? { ...r, offRoad: true } : r)));
+      toast.success(`${repair.machine} is off the road`);
+    } catch {
+      toast.error('Could not take it off the road');
     }
   };
-  
+
   const getProgressNotes = (repairId) => {
     // Get from repair object which was loaded from database
     const repair = repairs.find(r => r.id === repairId);
@@ -505,6 +537,10 @@ export default function RepairsNeeded() {
       toast.error('Please add notes describing the repair work completed');
       return;
     }
+    if (currentRepair?.offRoad && repairPhotos.length === 0) {
+      toast.error('This machine is off the road. Take a photo of the fixed issue to put it back on the road.');
+      return;
+    }
 
     try {
       // Create a repair completion record
@@ -533,7 +569,7 @@ export default function RepairsNeeded() {
 
       if (response.ok) {
         // Mark as completed in database
-        await fetch(`${API_BASE_URL}/api/repair-status/complete?repair_id=${currentRepair.id}`, {
+        await fetch(`${API_BASE_URL}/api/repair-status/complete?repair_id=${currentRepair.id}&photo_count=${repairPhotos.length}&employee_number=${encodeURIComponent(employee?.employee_number || '')}`, {
           method: 'POST'
         });
         
@@ -880,15 +916,6 @@ export default function RepairsNeeded() {
                   : 'Complete acknowledged repairs - sorted by urgency'}
               </CardDescription>
             </div>
-            {viewType === 'new' && repairs.filter(r => !r.repaired && !r.acknowledged).length > 0 && (
-              <Button 
-                onClick={handleAcknowledgeAll}
-                className="bg-orange-600 hover:bg-orange-700 text-white"
-              >
-                <CheckCircle2 className="h-4 w-4 mr-2" />
-                Acknowledge All ({repairs.filter(r => !r.repaired && !r.acknowledged).length})
-              </Button>
-            )}
           </div>
         </CardHeader>
         <CardContent>
@@ -936,7 +963,20 @@ export default function RepairsNeeded() {
                                   Safety Check
                                 </Badge>
                               )}
+                              <span className={`text-xs font-bold px-2 py-0.5 rounded-full border ${URGENCY_PILL[repair.urgency] || URGENCY_PILL.middle}`}>
+                                {URGENCY_LABEL[repair.urgency] || 'Middle'}
+                              </span>
+                              {repair.offRoad && (
+                                <span className="text-xs font-bold px-2 py-0.5 rounded-full bg-gray-900 text-white">Off the road</span>
+                              )}
                             </div>
+                            {repair.seenBy && (
+                              <p className="text-sm mt-2 bg-gray-50 border border-gray-200 rounded p-2">
+                                <span className="font-semibold">Seen by {repair.seenBy}</span>
+                                {repair.plan && <> · {PLAN_LABEL[repair.plan]}{repair.plan === 'date' && repair.dueDate ? ` (by ${new Date(repair.dueDate).toLocaleDateString('en-GB')})` : ''}</>}
+                                {repair.planNote && <>: {repair.planNote}</>}
+                              </p>
+                            )}
                             <p className="text-gray-700 mt-1 font-medium">{repair.item}</p>
                             
                             {/* Urgency Level - separate line */}
@@ -1057,21 +1097,24 @@ export default function RepairsNeeded() {
                         >
                           View Details
                         </Button>
-                        {/* Only show Acknowledge button in 'new' view */}
-                        {viewType === 'new' && (
+                        {viewType === 'new' && canMarkSeen && (
                           <Button
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              handleAcknowledge(repair);
-                            }}
+                            onClick={(e) => { e.stopPropagation(); openSeen(repair); }}
                             variant="outline"
                             size="sm"
-                            className={`flex-1 lg:flex-none lg:w-24 ${repair.acknowledged 
-                              ? 'bg-orange-100 text-orange-700 border-orange-300' 
-                              : 'text-orange-600 border-orange-300 hover:bg-orange-50'}`}
-                            disabled={repair.acknowledged}
+                            className="flex-1 lg:flex-none lg:w-24 text-orange-700 border-orange-300 hover:bg-orange-50"
                           >
-                            {repair.acknowledged ? 'Acknowledged' : 'Acknowledge'}
+                            Mark seen
+                          </Button>
+                        )}
+                        {!repair.offRoad && (
+                          <Button
+                            onClick={(e) => { e.stopPropagation(); takeOffRoad(repair); }}
+                            variant="outline"
+                            size="sm"
+                            className="flex-1 lg:flex-none lg:w-24 text-gray-900 border-gray-400 hover:bg-gray-100"
+                          >
+                            Off the road
                           </Button>
                         )}
                         <Button
@@ -1086,6 +1129,41 @@ export default function RepairsNeeded() {
                         </Button>
                           </div>
                         </div>
+                        {seenFor === repair.id && (
+                          <div className="mt-4 pt-4 border-t border-gray-200 space-y-3" onClick={(e) => e.stopPropagation()}>
+                            <label className="text-sm font-semibold block" htmlFor={`seen-${repair.id}`}>What I'm going to do</label>
+                            <Textarea
+                              id={`seen-${repair.id}`}
+                              value={seenNote}
+                              onChange={(e) => { setSeenNote(e.target.value); setSeenError(''); }}
+                              placeholder="e.g. Hayden to change the hose this morning, part is in stores"
+                              rows={2}
+                            />
+                            <div className="flex flex-wrap gap-2">
+                              {Object.entries(PLAN_LABEL).map(([id, label]) => (
+                                <button
+                                  key={id}
+                                  type="button"
+                                  onClick={() => { setSeenPlan(id); setSeenError(''); }}
+                                  className={`min-h-[44px] px-4 rounded-lg border text-sm font-semibold ${seenPlan === id ? 'bg-gray-900 text-white border-gray-900' : 'bg-white text-gray-800 border-gray-300'}`}
+                                >
+                                  {label}
+                                </button>
+                              ))}
+                            </div>
+                            {seenPlan === 'date' && (
+                              <div>
+                                <label className="text-sm font-semibold block mb-1" htmlFor={`due-${repair.id}`}>Fix by</label>
+                                <input id={`due-${repair.id}`} type="date" value={seenDue} onChange={(e) => { setSeenDue(e.target.value); setSeenError(''); }} className="border rounded-lg px-3 min-h-[44px]" />
+                              </div>
+                            )}
+                            {seenError && <p className="text-sm text-red-600">{seenError}</p>}
+                            <div className="flex gap-2">
+                              <Button onClick={() => submitSeen(repair)} className="bg-gray-900 hover:bg-gray-800 text-white">Mark seen</Button>
+                              <Button variant="outline" onClick={() => setSeenFor(null)}>Cancel</Button>
+                            </div>
+                          </div>
+                        )}
                       </CardContent>
                     </Card>
                   );
