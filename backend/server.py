@@ -24,6 +24,8 @@ import birthdays as bd
 import workshop as workshop_api
 import procedures as procedures_api
 import faults as faults_api
+import stores as stores_api
+import planner as planner_api
 from cached_stats import get_cached_stats, invalidate_cache
 from fieldplan_sync import download_fieldplan, FIELDPLAN_PATH, download_fieldmap, FIELDMAP_PATH
 from servicing_export import build_servicing_workbook
@@ -117,6 +119,11 @@ app.include_router(procedures_api.router)
 # Faults (v7.9): urgency, workshop login banner, Seen + plan, off-road
 faults_api.init(db, invalidate_cache)
 app.include_router(faults_api.router)
+# Stores + yearly planner (v8.2)
+stores_api.init(db)
+app.include_router(stores_api.router)
+planner_api.init(db)
+app.include_router(planner_api.router)
 
 # Collections
 # db.checklists - checklist records
@@ -1039,8 +1046,10 @@ async def get_all_qr_labels():
     assets = await db.assets.find(ACTIVE_ASSETS, {"_id": 0}).to_list(length=10000)
     
     # Add QR code URL to each asset and ensure qr_printed field exists
+    from urllib.parse import quote
     for asset in assets:
-        asset["qr_url"] = f"/api/assets/qr/{asset.get('make', '')}/{asset.get('name', '')}"
+        # v8.2: encoded query form, so names with / # ? & still make a working image
+        asset["qr_url"] = f"/api/assets/qr-image?make={quote(asset.get('make', ''), safe='')}&name={quote(asset.get('name', ''), safe='')}"
         # Ensure qr_printed field exists (for backward compatibility)
         if 'qr_printed' not in asset:
             asset['qr_printed'] = False
@@ -1049,9 +1058,54 @@ async def get_all_qr_labels():
     
     return assets
 
+def qr_png(qr_data: str):
+    qr = qrcode.QRCode(version=1, error_correction=qrcode.constants.ERROR_CORRECT_M, box_size=10, border=4)
+    qr.add_data(qr_data)
+    qr.make(fit=True)
+    img = qr.make_image(fill_color="black", back_color="white")
+    img_bytes = io.BytesIO()
+    img.save(img_bytes, format='PNG')
+    img_bytes.seek(0)
+    return StreamingResponse(img_bytes, media_type="image/png")
+
+
+@app.get("/api/assets/qr-image")
+async def get_asset_qr_image(make: str, name: str):
+    """QR code for a machine (v8.2: query form, safe for any name)"""
+    return qr_png(f"MACHINE:{make}:{name}")
+
+
+@app.get("/api/assets/resolve-qr")
+async def resolve_qr(code: str):
+    """v8.2: one place that reads a scanned code. MACHINE:<make>:<name> (name may contain ':'),
+    an old ?make=&name= URL, or an asset id. Says when the label is for a retired (renamed or
+    removed) machine, so the check isn't filed under a name that no longer exists."""
+    from urllib.parse import urlparse, parse_qs
+    code = (code or "").strip()
+    if code.startswith("PART:"):
+        return {"kind": "part", "part_id": code[5:]}
+    make = name = None
+    asset = None
+    m = re.match(r"^MACHINE:([^:]*):(.*)$", code)
+    if m:
+        make, name = m.group(1), m.group(2)
+    elif code.lower().startswith("http"):
+        q = parse_qs(urlparse(code).query)
+        make, name = (q.get("make") or [None])[0], (q.get("name") or [None])[0]
+    else:
+        asset = await db.assets.find_one({"id": code}, {"_id": 0})
+    if asset is None and make is not None and name is not None:
+        asset = await db.assets.find_one({"make": make, "name": name, "retired": {"$ne": True}}, {"_id": 0}) \
+            or await db.assets.find_one({"make": make, "name": name}, {"_id": 0})
+    if not asset:
+        raise HTTPException(status_code=404, detail="That QR code doesn't match any machine")
+    return {"kind": "machine", "id": asset.get("id"), "make": asset.get("make"), "name": asset.get("name"),
+            "check_type": asset.get("check_type"), "retired": bool(asset.get("retired"))}
+
+
 @app.get("/api/assets/qr/{make}/{name}")
 async def get_asset_qr_code(make: str, name: str):
-    """Generate QR code for a machine"""
+    """Generate QR code for a machine (old path form; kept for labels already printed from it)"""
     # Create QR code data
     qr_data = f"MACHINE:{make}:{name}"
     

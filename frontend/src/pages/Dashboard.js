@@ -12,6 +12,7 @@ import { PieChart, Pie, Cell, ResponsiveContainer, Legend, Tooltip } from 'recha
 import WorkplanBoard from '../components/WorkplanBoard';
 import NewsBanner from '../components/NewsBanner';
 import QRScanner from '../components/QRScanner';
+import { resolveScan, RETIRED_MSG } from '../lib/qr';
 import { useAuth } from '../context/AuthContext';
 import { API_BASE_URL } from '../lib/api';
 import { passkeysSupported, hasRegisteredPasskey, passkeyPromptDismissed, dismissPasskeyPrompt, registerPasskey } from '../lib/passkeys';
@@ -155,51 +156,24 @@ export default function Dashboard() {
   const handleDashboardQRScan = async (scannedData) => {
     setShowQRScanner(false);
     try {
-      let make, name, checkType;
-      
-      if (scannedData.startsWith('MACHINE:')) {
-        const parts = scannedData.split(':');
-        make = parts[1];
-        name = parts[2];
-      } else if (scannedData.startsWith('http')) {
-        const url = new URL(scannedData);
-        make = url.searchParams.get('make');
-        name = url.searchParams.get('name');
-      } else {
-        const response = await fetch(`${API_BASE_URL}/api/assets/${scannedData}`);
-        if (response.ok) {
-          const asset = await response.json();
-          make = asset.make;
-          name = asset.name;
-          checkType = asset.check_type;
-        }
+      const r = await resolveScan(scannedData);
+      if (r.kind === 'part') {
+        navigate(`/take-part?part=${encodeURIComponent(r.part_id)}`);
+        return;
       }
-      
-      if (make && name) {
-        // Fetch check type if not available
-        if (!checkType) {
-          const checkTypeResponse = await fetch(`${API_BASE_URL}/api/assets/checktype/${encodeURIComponent(make)}/${encodeURIComponent(name)}`);
-          const checkTypeData = await checkTypeResponse.json();
-          checkType = checkTypeData.check_type;
-        }
-        
-        toast.success(`Machine: ${make} - ${name}`);
-        
-        // Navigate to new-checklist with machine pre-selected, starting at step 2
-        navigate('/new-checklist', { 
-          state: { 
-            scannedMake: make, 
-            scannedName: name, 
-            scannedCheckType: checkType,
-            startAtStep: 2 
-          } 
-        });
-      } else {
-        toast.error('Could not find machine from QR code');
+      if (r.retired) {
+        toast.error(RETIRED_MSG, { duration: 8000 });
+        navigate('/new-checklist');
+        return;
       }
+      toast.success(`Machine: ${r.make} - ${r.name}`);
+      // Navigate to new-checklist with machine pre-selected, starting at step 2
+      navigate('/new-checklist', {
+        state: { scannedMake: r.make, scannedName: r.name, scannedCheckType: r.check_type, startAtStep: 2 }
+      });
     } catch (error) {
       console.error('Error processing QR code:', error);
-      toast.error('Invalid QR code format');
+      toast.error(error.message || 'Invalid QR code');
     }
   };
 
@@ -1166,7 +1140,7 @@ export default function Dashboard() {
           <p className="text-[10px] sm:text-xs tracking-[3px] uppercase text-green-700 font-extrabold mb-1">{t('dashboardSubtitle')}</p>
           <h1 className="text-xl sm:text-3xl font-bold text-gray-900">{t('dashboardTitle')}</h1>
           <div className="flex items-center space-x-2 mt-1">
-            <p className="text-xs text-gray-400">Version 8.1</p>
+            <p className="text-xs text-gray-400">Version 8.2</p>
             <span className="text-gray-300">•</span>
             <p className="text-xs text-gray-400">
               <RefreshCw className="h-3 w-3 inline mr-1" />

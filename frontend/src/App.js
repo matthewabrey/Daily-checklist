@@ -35,6 +35,7 @@ import Dashboard from './pages/Dashboard';
 import NewChecklist from './pages/NewChecklist';
 import RepairsNeeded from './pages/RepairsNeeded';
 import WorkshopFaultBanner from './components/WorkshopFaultBanner';
+import TakePartPage from './pages/TakePartPage';
 import Workshop from './pages/Workshop';
 import Procedures from './pages/Procedures';
 import './App.css';
@@ -137,7 +138,7 @@ function EmployeeLogin() {
           <CardDescription className="text-center">
             {t('loginSubtitle')}
           </CardDescription>
-          <p className="text-xs text-center text-gray-400 pt-1">Version 8.1 &mdash; November 2026</p>
+          <p className="text-xs text-center text-gray-400 pt-1">Version 8.2 &mdash; November 2026</p>
         </CardHeader>
         <CardContent>
           <form onSubmit={handleSubmit} className="space-y-4">
@@ -7875,6 +7876,11 @@ function AppContent() {
               </ProtectedRoute>
             } />
             */}
+            <Route path="/take-part" element={
+              <ProtectedRoute>
+                <TakePartPage />
+              </ProtectedRoute>
+            } />
             <Route path="/workshop" element={
               <ProtectedRoute>
                 {hasWorkshopAccess ? <Workshop /> : (

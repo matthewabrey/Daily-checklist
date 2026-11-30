@@ -2,13 +2,18 @@ import { useState, useEffect, useCallback, useRef } from 'react';
 import { toast } from 'sonner';
 import {
   Wrench, ClipboardCheck, Package, ScanLine, X, Camera, Plus, Trash2,
-  CheckCircle2, AlertTriangle, Loader2, RefreshCw, User, Flag,
+  CheckCircle2, AlertTriangle, Loader2, RefreshCw, User, Flag, CalendarDays,
 } from 'lucide-react';
 import { Button } from '../components/ui/button';
 import { Input } from '../components/ui/input';
 import { Textarea } from '../components/ui/textarea';
 import QRScanner from '../components/QRScanner';
 import WorkshopToday from '../components/WorkshopToday';
+import WorkshopStores from '../components/WorkshopStores';
+import WorkshopReview from '../components/WorkshopReview';
+import WorkshopPlanner from '../components/WorkshopPlanner';
+import { resolveScan, RETIRED_MSG } from '../lib/qr';
+import { useLocation } from 'react-router-dom';
 import { useAuth } from '../context/AuthContext';
 import { API_BASE_URL } from '../lib/api';
 
@@ -61,7 +66,9 @@ const machineLabel = (name) => {
 export default function Workshop() {
   const { employee } = useAuth();
   const me = employee?.employee_number;
-  const [view, setView] = useState('today');
+  const startPart = new URLSearchParams(useLocation().search).get('part');
+  const [view, setView] = useState(startPart ? 'stores' : 'today');
+  const [openPart, setOpenPart] = useState(startPart);
   const isAdmin = employee?.admin_control?.toLowerCase() === 'yes';
   const [filters, setFilters] = useState({ make: '', type: '', q: '', status: 'all' });
   const [openAsset, setOpenAsset] = useState(null);
@@ -69,11 +76,14 @@ export default function Workshop() {
   const [refreshKey, setRefreshKey] = useState(0);
   const refresh = () => setRefreshKey((k) => k + 1);
 
+  // v8.2: one scanner for machine labels (opens the machine) and part labels (take a part)
   const onScan = async (code) => {
     setScanning(false);
     try {
-      const r = await get(`/scan?code=${encodeURIComponent(code)}`);
-      setOpenAsset(r.asset_id);
+      const r = await resolveScan(code);
+      if (r.kind === 'part') { setOpenPart(r.part_id); setView('stores'); return; }
+      if (r.retired) { toast.error(RETIRED_MSG, { duration: 8000 }); return; }
+      setOpenAsset(r.id);
     } catch (e) { toast.error(e.message); }
   };
 
@@ -87,11 +97,11 @@ export default function Workshop() {
             <p className="text-sm text-gray-300">Faults, off-road machines, servicing and parts</p>
           </div>
           <Button onClick={() => setScanning(true)} className="bg-[#7DB82B] hover:bg-[#5D8F1C] text-white shrink-0" data-testid="workshop-scan">
-            <ScanLine className="h-4 w-4" /> Scan machine
+            <ScanLine className="h-4 w-4" /> Scan
           </Button>
         </div>
         <nav className="flex gap-1 overflow-x-auto mt-3">
-          {[['today', 'Today', AlertTriangle], ['review', 'Service review', ClipboardCheck], ['jobs', 'My jobs', Wrench], ['parts', 'Parts to order', Package]].map(([v, label, Icon]) => (
+          {[['today', 'Today', AlertTriangle], ['stores', 'Stores', Package], ['used', 'Review', ClipboardCheck], ['planner', 'Planner', CalendarDays], ['review', 'Service review', ClipboardCheck], ['jobs', 'My jobs', Wrench], ['parts', 'Parts to order', Package]].map(([v, label, Icon]) => (
             <button key={v} onClick={() => setView(v)}
               className={`flex items-center gap-1.5 px-3 py-2.5 text-sm font-semibold border-b-[3px] whitespace-nowrap ${view === v ? 'text-white border-[#7DB82B]' : 'text-gray-400 border-transparent'}`}
               data-testid={`workshop-tab-${v}`}>
@@ -103,6 +113,9 @@ export default function Workshop() {
 
       <div className="py-4 px-2 sm:px-0">
         {view === 'today' && <WorkshopToday me={me} isAdmin={isAdmin} />}
+        {view === 'stores' && <WorkshopStores me={me} openPart={openPart} clearOpenPart={() => setOpenPart(null)} />}
+        {view === 'used' && <WorkshopReview />}
+        {view === 'planner' && <WorkshopPlanner me={me} />}
         {view === 'review' && <Board me={me} onOpen={setOpenAsset} refreshKey={refreshKey} refresh={refresh} filters={filters} setFilters={setFilters} />}
         {view === 'jobs' && <MyJobs me={me} onOpen={setOpenAsset} refreshKey={refreshKey} />}
         {view === 'parts' && <Parts me={me} onOpen={setOpenAsset} refreshKey={refreshKey} />}
@@ -675,7 +688,12 @@ function MyJobs({ me, onOpen, refreshKey }) {
 // ------------------------------------------------------------------ parts across all job cards
 function Parts({ me, onOpen, refreshKey }) {
   const [data, setData] = useState(null);
+  const [short, setShort] = useState([]);
   const [showFitted, setShowFitted] = useState(false);
+  // v8.2: stores parts at or below their reorder level belong on the same buying list
+  useEffect(() => {
+    fetch(`${API_BASE_URL}/api/stores/shortages`).then((r) => (r.ok ? r.json() : [])).then(setShort).catch(() => setShort([]));
+  }, [refreshKey]);
   const load = useCallback(() => get(`/parts?show_fitted=${showFitted}`).then(setData).catch((e) => toast.error(e.message)), [showFitted]);
   useEffect(() => { load(); }, [load, refreshKey]);
   const setStatus = async (line, status) => {
@@ -695,6 +713,21 @@ function Parts({ me, onOpen, refreshKey }) {
         </div>
       </div>
       <p className="text-sm text-gray-500 mb-3">One line per part across every job card. Changing the status changes it on every job card waiting on that part. Parts arrive here when a machine is marked Reviewed.</p>
+      {short.length > 0 && (
+        <div className="mb-4 rounded-xl border border-red-200 bg-red-50 p-3">
+          <h3 className="font-semibold text-red-900">Stores at or below reorder level ({short.length})</h3>
+          <p className="text-xs text-red-800 mb-2">From the Stores tab. Book them in on Stores when they arrive.</p>
+          <div className="divide-y divide-red-100">
+            {short.map((p) => (
+              <div key={p.id} className="py-2 flex flex-wrap justify-between gap-2 text-sm">
+                <span><span className="font-semibold">{p.name}</span>{p.part_no ? <span className="text-gray-600"> · {p.part_no}</span> : null} <span className="text-gray-600">· Bin {p.bin}</span></span>
+                <span className="text-red-900">{p.qty} left · reorder at {p.min_qty} · {p.used_90} used in 90 days</span>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+      <h3 className="font-semibold text-gray-900 mb-1">For job cards</h3>
       {data.lines.length === 0 && <p className="text-sm text-gray-500">Nothing to order.</p>}
       <div className="divide-y">
         {data.lines.map((L) => {
