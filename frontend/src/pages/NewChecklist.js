@@ -91,12 +91,51 @@ const loadChecklistTemplate = async (type) => {
 
 
 // New Checklist Component
+// v7.9: urgency + off-road for a fault on a daily check. Urgent faults put a banner in front
+// of everyone with Workshop access when they log in.
+const URGENCY_OPTIONS = [
+  { id: 'urgent', label: 'Urgent', on: 'bg-red-600 text-white border-red-600' },
+  { id: 'middle', label: 'Middle', on: 'bg-amber-500 text-white border-amber-500' },
+  { id: 'low', label: 'Not urgent', on: 'bg-gray-700 text-white border-gray-700' },
+];
+
+function FaultMarks({ item, onChange }) {
+  return (
+    <div className="mt-2 p-3 rounded-lg border border-red-200 bg-white space-y-2">
+      <p className="text-xs font-bold text-gray-800">How urgent is it?</p>
+      <div className="flex flex-wrap gap-2">
+        {URGENCY_OPTIONS.map(o => (
+          <button
+            key={o.id}
+            type="button"
+            onClick={() => onChange('urgency', o.id)}
+            className={`min-h-[44px] px-4 rounded-lg border text-sm font-semibold ${item.urgency === o.id ? o.on : 'bg-white text-gray-800 border-gray-300'}`}
+          >
+            {o.label}
+          </button>
+        ))}
+      </div>
+      {!item.urgency && <p className="text-xs text-red-600 font-medium">⚠ Pick how urgent it is</p>}
+      <label className="flex items-center gap-3 min-h-[44px] text-sm font-semibold text-gray-900 cursor-pointer">
+        <input
+          type="checkbox"
+          className="w-5 h-5 accent-red-600"
+          checked={!!item.off_road}
+          onChange={(e) => onChange('off_road', e.target.checked)}
+        />
+        Take this machine off the road until it's fixed
+      </label>
+    </div>
+  );
+}
+
 export default function NewChecklist() {
   const { employee, isAuthenticated } = useAuth();
   const { t, tItem } = useTranslation();
   const location = useLocation();
   const [step, setStep] = useState(1);
   const [selectedMake, setSelectedMake] = useState('');
+  const [offRoadFaults, setOffRoadFaults] = useState([]);
   const [selectedName, setSelectedName] = useState('');
   const [machineCheckType, setMachineCheckType] = useState('');
   const [selectedCheckType, setSelectedCheckType] = useState(''); // daily or workshop or fuel_mileage
@@ -233,6 +272,17 @@ export default function NewChecklist() {
       setMachineCheckType(''); // Reset check type
     }
   }, [selectedMake]);
+
+  // v7.9: warn if the chosen machine is off the road
+  useEffect(() => {
+    if (!selectedMake || !selectedName) { setOffRoadFaults([]); return; }
+    let live = true;
+    fetch(`${API_BASE_URL}/api/faults/off-road?make=${encodeURIComponent(selectedMake)}&model=${encodeURIComponent(selectedName)}`)
+      .then(r => (r.ok ? r.json() : { items: [] }))
+      .then(d => { if (live) setOffRoadFaults(d.items || []); })
+      .catch(() => { if (live) setOffRoadFaults([]); });
+    return () => { live = false; };
+  }, [selectedMake, selectedName]);
 
   useEffect(() => {
     if (selectedMake && selectedName) {
@@ -641,6 +691,11 @@ export default function NewChecklist() {
       }
     }
 
+    if (selectedCheckType !== 'pre_service_check' && checklistItems.some(item => item.status === 'unsatisfactory' && !item.urgency)) {
+      toast.error('Mark every fault as Urgent, Middle or Not urgent.');
+      return;
+    }
+
     if (selectedCheckType === 'pre_service_check' && checklistItems.length === 0 && !workshopNotes.trim() && workshopPhotos.length === 0 && partsRequired.length === 0) {
       toast.error('Add at least one part / area you checked, a note, a photo or a part required before saving.');
       return;
@@ -714,11 +769,14 @@ export default function NewChecklist() {
         
         // If unsatisfactory, must have notes
         const hasNotesIfNeeded = item.status !== 'unsatisfactory' || (item.notes && item.notes.trim() !== '');
+
+        // v7.9: every fault on a daily check needs an urgency mark
+        const hasUrgencyIfNeeded = item.status !== 'unsatisfactory' || selectedCheckType === 'pre_service_check' || !!item.urgency;
         
         // If photo_required is true for this item, must have at least one photo
         const hasPhotoIfRequired = !item.photo_required || (item.photos && item.photos.length > 0);
         
-        return hasStatus && hasNotesIfNeeded && hasPhotoIfRequired;
+        return hasStatus && hasNotesIfNeeded && hasUrgencyIfNeeded && hasPhotoIfRequired;
       });
   
   // Can only submit if all items addressed AND no compulsory items failed
@@ -1056,6 +1114,18 @@ export default function NewChecklist() {
                       <p className="text-xs text-gray-800 mt-1">Uses "{machineCheckType}" checklist template</p>
                     )}
                   </div>
+
+                  {offRoadFaults.length > 0 && (
+                    <div className="p-4 rounded-lg border-2 border-red-600 bg-red-50" data-testid="off-road-warning">
+                      <p className="font-bold text-red-800">⛔ This machine is OFF THE ROAD. Do not use it.</p>
+                      {offRoadFaults.slice(0, 3).map(f => (
+                        <p key={f.id} className="text-sm text-red-900 mt-1">
+                          {f.item}{f.notes ? `: ${f.notes}` : ''} <span className="text-red-700">({f.reported_by})</span>
+                        </p>
+                      ))}
+                      <p className="text-xs text-red-700 mt-2">It goes back on the road when the repair is completed with a photo of the fix (Repairs Needed).</p>
+                    </div>
+                  )}
                   
                   <p className="text-gray-700 font-medium">Select check type:</p>
                   
@@ -1412,6 +1482,9 @@ export default function NewChecklist() {
                               ⚠ Fault explanation is required
                             </div>
                           )}
+                          {item.status === 'unsatisfactory' && selectedCheckType !== 'pre_service_check' && (
+                            <FaultMarks item={item} onChange={(f, v) => handleItemChange(index, f, v)} />
+                          )}
                         </div>
                       </div>
                     </Card>
@@ -1653,6 +1726,9 @@ export default function NewChecklist() {
                             <div className="mt-1 text-xs text-red-600 font-medium">
                               ⚠ Fault explanation is required
                             </div>
+                          )}
+                          {item.status === 'unsatisfactory' && selectedCheckType !== 'pre_service_check' && (
+                            <FaultMarks item={item} onChange={(f, v) => handleItemChange(index, f, v)} />
                           )}
                         </div>
                       </div>
